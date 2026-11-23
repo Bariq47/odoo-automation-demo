@@ -1,0 +1,1 @@
+# Custom Odoo models will be registered here.

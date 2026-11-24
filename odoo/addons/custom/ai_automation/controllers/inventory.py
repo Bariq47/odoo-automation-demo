@@ -260,7 +260,6 @@ class HermesInventoryController(http.Controller):
             domain=domain,
             fields=[
                 'id',
-                'name',
                 'reference',
                 'product_id',
                 'product_uom_qty',

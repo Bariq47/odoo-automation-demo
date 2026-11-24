@@ -558,47 +558,48 @@ class HermesStockOperationsController(http.Controller):
     # --------------------------------------------------
 
     @http.route(
-        '/api/hermes/stock-adjustments',
-        type='http',
-        auth='bearer',
-        methods=['POST'],
-        csrf=False
-    )
-    def create_stock_adjustment(self, **kwargs):
+    '/api/hermes/stock-scraps',
+    type='http',
+    auth='bearer',
+    methods=['POST'],
+    csrf=False
+)
+    def create_stock_scrap(self, **kwargs):
         try:
             payload = self._get_payload()
 
             product_id = payload.get('product_id')
             location_id = payload.get('location_id')
-            counted_quantity = payload.get('counted_quantity')
+            quantity = payload.get('quantity')
 
-            if not product_id or not location_id:
+            if not product_id or not location_id or quantity is None:
                 return self._error(
-                    'product_id and location_id are required'
-                )
-
-            if counted_quantity is None:
-                return self._error(
-                    'counted_quantity is required'
+                    'product_id, location_id and quantity are required'
                 )
 
             try:
                 product_id = int(product_id)
                 location_id = int(location_id)
-                counted_quantity = float(counted_quantity)
+                quantity = float(quantity)
             except (ValueError, TypeError):
-                return self._error('Invalid product, location or quantity')
-
-            if counted_quantity < 0 or not math.isfinite(counted_quantity):
                 return self._error(
-                    'counted_quantity must be a valid non-negative number'
+                    'Invalid product, location or quantity'
+                )
+
+            if quantity <= 0 or not math.isfinite(quantity):
+                return self._error(
+                    'quantity must be a valid number greater than zero'
                 )
 
             company = request.env.company
+
             Product = request.env['product.product']
             Location = request.env['stock.location']
-            Quant = request.env['stock.quant']
+            Scrap = request.env['stock.scrap']
 
+            # ---------------------------------------------------------
+            # 1. Validate product
+            # ---------------------------------------------------------
             product = Product.search([
                 ('id', '=', product_id),
                 '|',
@@ -614,6 +615,9 @@ class HermesStockOperationsController(http.Controller):
                     'Product must be a storable product'
                 )
 
+            # ---------------------------------------------------------
+            # 2. Validate source location
+            # ---------------------------------------------------------
             location = Location.search([
                 ('id', '=', location_id),
                 ('usage', '=', 'internal'),
@@ -624,11 +628,13 @@ class HermesStockOperationsController(http.Controller):
 
             if not location:
                 return self._error(
-                    'Internal location not found for this company',
+                    'Internal source location not found',
                     404
                 )
 
-            # Tracked products must specify a lot/serial number.
+            # ---------------------------------------------------------
+            # 3. Validate lot / serial
+            # ---------------------------------------------------------
             lot_id = payload.get('lot_id')
 
             if product.tracking != 'none' and not lot_id:
@@ -649,84 +655,104 @@ class HermesStockOperationsController(http.Controller):
                 ], limit=1)
 
                 if not lot:
-                    return self._error('Lot/serial number not found', 404)
+                    return self._error(
+                        'Lot/serial number not found',
+                        404
+                    )
 
-            package_id = payload.get('package_id') or False
-            owner_id = payload.get('owner_id') or False
+            # ---------------------------------------------------------
+            # 4. Determine scrap location
+            # ---------------------------------------------------------
+            scrap_location_id = payload.get('scrap_location_id')
 
-            try:
-                package_id = int(package_id) if package_id else False
-                owner_id = int(owner_id) if owner_id else False
-            except (ValueError, TypeError):
-                return self._error('Invalid package_id or owner_id')
+            if scrap_location_id:
+                try:
+                    scrap_location_id = int(scrap_location_id)
+                except (ValueError, TypeError):
+                    return self._error(
+                        'Invalid scrap_location_id'
+                    )
 
-            # Find the exact quant based on product, location,
-            # lot, package and owner.
+                scrap_location = Location.search([
+                    ('id', '=', scrap_location_id),
+                    ('usage', '=', 'inventory'),
+                    '|',
+                    ('company_id', '=', False),
+                    ('company_id', '=', company.id)
+                ], limit=1)
+
+            else:
+                # Odoo installation may not have a default scrap location.
+                # Therefore, find an inventory-loss location belonging
+                # to the current company.
+                scrap_location = Location.search([
+                    ('usage', '=', 'inventory'),
+                    '|',
+                    ('company_id', '=', False),
+                    ('company_id', '=', company.id)
+                ], limit=1)
+
+            if not scrap_location:
+                return self._error(
+                    'Scrap location is not configured in Odoo'
+                )
+
+            # ---------------------------------------------------------
+            # 5. Check available stock
+            # ---------------------------------------------------------
             quant_domain = [
                 ('product_id', '=', product.id),
                 ('location_id', '=', location.id),
                 ('lot_id', '=', lot_id or False),
-                ('package_id', '=', package_id),
-                ('owner_id', '=', owner_id),
             ]
 
-            quants = Quant.search(quant_domain, limit=2)
+            quants = request.env['stock.quant'].search(
+                quant_domain
+            )
 
-            if len(quants) > 1:
+            available_quantity = sum(
+                quants.mapped('available_quantity')
+            )
+
+            if quantity > available_quantity:
                 return self._error(
-                    'Multiple stock quants found. Specify lot, package and owner'
+                    'Insufficient available stock. Available: %s'
+                    % available_quantity
                 )
 
-            quant = quants[:1]
+            # ---------------------------------------------------------
+            # 6. Create Odoo Scrap document
+            # ---------------------------------------------------------
+            scrap_values = {
+                'product_id': product.id,
+                'scrap_qty': quantity,
+                'product_uom_id': product.uom_id.id,
+                'location_id': location.id,
+                'scrap_location_id': scrap_location.id,
+                'company_id': company.id,
+                'origin': payload.get(
+                    'reason',
+                    payload.get(
+                        'origin',
+                        'Hermes API'
+                    )
+                ),
+            }
 
-            if not quant:
-                # Create a quant for a product/location combination
-                # that does not have an existing quant.
-                quant = Quant.with_context(
-                    inventory_mode=True
-                ).create({
-                    'product_id': product.id,
-                    'location_id': location.id,
-                    'lot_id': lot_id or False,
-                    'package_id': package_id,
-                    'owner_id': owner_id,
-                    'inventory_quantity': counted_quantity,
-                })
-                previous_quantity = 0.0
-            else:
-                previous_quantity = quant.quantity
+            if lot_id:
+                scrap_values['lot_id'] = lot_id
 
-                # Set the counted physical quantity using Odoo's
-                # inventory mode, not by editing quantity directly.
-                quant.with_context(
-                    inventory_mode=True
-                ).write({
-                    'inventory_quantity': counted_quantity,
-                })
+            scrap = Scrap.create(scrap_values)
 
-            # Execute Odoo's official inventory adjustment workflow.
-            quant.action_apply_inventory()
-
-            quant.invalidate_recordset()
-
-            new_quantity = quant.quantity
-            difference = new_quantity - previous_quantity
+            # ---------------------------------------------------------
+            # 7. Execute official Odoo Scrap workflow
+            # ---------------------------------------------------------
+            scrap.action_validate()
 
             return self._response({
                 "success": True,
-                "message": "Stock adjustment applied",
-                "data": {
-                    "product_id": product.id,
-                    "product_name": product.display_name,
-                    "location_id": location.id,
-                    "location_name": location.complete_name,
-                    "previous_quantity": previous_quantity,
-                    "counted_quantity": counted_quantity,
-                    "new_quantity": new_quantity,
-                    "difference": difference,
-                    "uom": product.uom_id.name,
-                    "reason": payload.get('reason', False),
-                }
+                "message": "Stock scrap validated",
+                "data": self._get_scrap_data(scrap)
             }, 201)
 
         except Exception as e:
@@ -939,7 +965,7 @@ class HermesStockOperationsController(http.Controller):
                 ], limit=1)
             else:
                 scrap_location = request.env.ref(
-                    'stock.stock_location_scrapped',
+                    'stock.scrap.stock_location_scrapped',
                     raise_if_not_found=False
                 )
 

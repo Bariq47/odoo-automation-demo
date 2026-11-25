@@ -1,5 +1,4 @@
 
-import json
 import math
 
 from odoo import http
@@ -8,9 +7,9 @@ from odoo.http import request
 
 class HermesStockOperationsController(http.Controller):
 
-    # --------------------------------------------------
-    # COMMON HELPERS
-    # --------------------------------------------------
+    # ==========================================================
+    # 1. COMMON HELPERS
+    # ==========================================================
 
     def _response(self, data, status=200):
         return request.make_json_response(data, status=status)
@@ -25,6 +24,44 @@ class HermesStockOperationsController(http.Controller):
         payload = request.httprequest.get_json(silent=True)
         return payload if isinstance(payload, dict) else {}
 
+    def _to_int(self, value, field_name):
+        try:
+            result = int(value)
+            if result <= 0:
+                raise ValueError
+            return result
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("%s must be a positive integer" % field_name)
+
+    def _to_quantity(self, value, field_name="quantity"):
+        try:
+            result = float(value)
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("%s must be a valid number" % field_name)
+
+        if not math.isfinite(result) or result <= 0:
+            raise ValueError(
+                "%s must be a finite number greater than zero"
+                % field_name
+            )
+
+        return result
+
+    def _get_pagination(self):
+        try:
+            limit = int(request.params.get('limit', 50))
+            offset = int(request.params.get('offset', 0))
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("Invalid limit or offset")
+
+        if limit < 1:
+            limit = 1
+
+        limit = min(limit, 100)
+        offset = max(offset, 0)
+
+        return limit, offset
+
     def _get_picking_data(self, picking):
         return {
             "id": picking.id,
@@ -32,31 +69,39 @@ class HermesStockOperationsController(http.Controller):
             "state": picking.state,
             "picking_type": picking.picking_type_id.name,
             "picking_type_code": picking.picking_type_code,
+
             "partner": (
                 [picking.partner_id.id, picking.partner_id.name]
                 if picking.partner_id else False
             ),
+
             "source_location": [
                 picking.location_id.id,
                 picking.location_id.complete_name
             ],
+
             "destination_location": [
                 picking.location_dest_id.id,
                 picking.location_dest_id.complete_name
             ],
+
             "scheduled_date": (
                 str(picking.scheduled_date)
                 if picking.scheduled_date else False
             ),
+
             "date_done": (
                 str(picking.date_done)
                 if picking.date_done else False
             ),
+
             "origin": picking.origin,
+
             "company": [
                 picking.company_id.id,
                 picking.company_id.name
             ],
+
             "moves": [{
                 "id": move.id,
                 "product_id": move.product_id.id,
@@ -68,9 +113,65 @@ class HermesStockOperationsController(http.Controller):
             } for move in picking.move_ids]
         }
 
-    # --------------------------------------------------
-    # GET STOCK PICKINGS
-    # --------------------------------------------------
+    def _get_scrap_data(self, scrap):
+        return {
+            "id": scrap.id,
+            "name": scrap.name,
+            "product_id": scrap.product_id.id,
+            "product_name": scrap.product_id.display_name,
+            "quantity": scrap.scrap_qty,
+            "uom": scrap.product_uom_id.name,
+
+            "source_location": [
+                scrap.location_id.id,
+                scrap.location_id.complete_name
+            ],
+
+            "scrap_location": [
+                scrap.scrap_location_id.id,
+                scrap.scrap_location_id.complete_name
+            ],
+
+            "state": scrap.state,
+            "origin": scrap.origin,
+
+            "date_done": (
+                str(scrap.date_done)
+                if scrap.date_done else False
+            ),
+
+            "company": [
+                scrap.company_id.id,
+                scrap.company_id.name
+            ],
+        }
+
+    def _get_adjustment_data(self, move):
+        return {
+            "id": move.id,
+            "reference": move.reference,
+            "product_id": move.product_id.id,
+            "product_name": move.product_id.display_name,
+            "quantity": move.quantity,
+            "uom": move.product_uom.name,
+
+            "source_location": (
+                move.location_id.complete_name
+                if move.location_id else False
+            ),
+
+            "destination_location": (
+                move.location_dest_id.complete_name
+                if move.location_dest_id else False
+            ),
+
+            "date": str(move.date) if move.date else False,
+            "state": move.state,
+        }
+
+    # ==========================================================
+    # 2. GET STOCK PICKINGS
+    # ==========================================================
 
     @http.route(
         '/api/hermes/stock-pickings',
@@ -90,36 +191,55 @@ class HermesStockOperationsController(http.Controller):
             picking_type = request.params.get('type')
             state = request.params.get('state')
 
-            if picking_type in ['incoming', 'outgoing', 'internal']:
-                domain.append(('picking_type_code', '=', picking_type))
+            allowed_types = [
+                'incoming',
+                'outgoing',
+                'internal'
+            ]
+
+            allowed_states = [
+                'draft',
+                'waiting',
+                'confirmed',
+                'assigned',
+                'done',
+                'cancel'
+            ]
+
+            if picking_type:
+                if picking_type not in allowed_types:
+                    return self._error(
+                        'Invalid picking type',
+                        400
+                    )
+
+                domain.append(
+                    ('picking_type_code', '=', picking_type)
+                )
 
             if state:
-                allowed_states = [
-                    'draft', 'waiting', 'confirmed',
-                    'assigned', 'done', 'cancel'
-                ]
-
                 if state not in allowed_states:
-                    return self._error('Invalid picking state')
+                    return self._error(
+                        'Invalid picking state',
+                        400
+                    )
 
                 domain.append(('state', '=', state))
 
-            limit = min(
-                max(int(request.params.get('limit', 50)), 1),
-                100
-            )
-            offset = max(int(request.params.get('offset', 0)), 0)
+            limit, offset = self._get_pagination()
+
+            total = Picking.search_count(domain)
 
             records = Picking.search(
                 domain,
                 limit=limit,
                 offset=offset,
-                order='create_date desc'
+                order='create_date desc, id desc'
             )
 
             return self._response({
                 "success": True,
-                "total": len(records),
+                "total": total,
                 "limit": limit,
                 "offset": offset,
                 "data": [
@@ -128,12 +248,18 @@ class HermesStockOperationsController(http.Controller):
                 ]
             })
 
-        except Exception as e:
-            return self._error(str(e), 500)
+        except ValueError as e:
+            return self._error(str(e), 400)
 
-    # --------------------------------------------------
-    # GET PICKING DETAIL
-    # --------------------------------------------------
+        except Exception:
+            return self._error(
+                'Failed to retrieve stock pickings',
+                500
+            )
+
+    # ==========================================================
+    # 3. GET PICKING DETAIL
+    # ==========================================================
 
     @http.route(
         '/api/hermes/stock-pickings/<int:picking_id>',
@@ -150,33 +276,46 @@ class HermesStockOperationsController(http.Controller):
             ], limit=1)
 
             if not picking:
-                return self._error('Stock picking not found', 404)
+                return self._error(
+                    'Stock picking not found',
+                    404
+                )
 
             return self._response({
                 "success": True,
                 "data": self._get_picking_data(picking)
             })
 
-        except Exception as e:
-            return self._error(str(e), 500)
+        except Exception:
+            return self._error(
+                'Failed to retrieve stock picking',
+                500
+            )
 
-    # --------------------------------------------------
-    # CREATE RECEIPT / DELIVERY / INTERNAL TRANSFER
-    # --------------------------------------------------
+    # ==========================================================
+    # 4. CREATE RECEIPT / DELIVERY / INTERNAL TRANSFER
+    # ==========================================================
 
     def _create_picking(self, operation_type, payload):
+
         Picking = request.env['stock.picking']
         PickingType = request.env['stock.picking.type']
         Product = request.env['product.product']
         Partner = request.env['res.partner']
         Location = request.env['stock.location']
 
+        company = request.env.company
+
         lines = payload.get('lines', [])
 
         if not isinstance(lines, list) or not lines:
-            return self._error('lines must be a non-empty array')
+            return self._error(
+                'lines must be a non-empty array'
+            )
 
-        company = request.env.company
+        # ------------------------------------------------------
+        # Find operation type
+        # ------------------------------------------------------
 
         picking_type_domain = [
             ('code', '=', operation_type),
@@ -187,8 +326,16 @@ class HermesStockOperationsController(http.Controller):
         warehouse_id = payload.get('warehouse_id')
 
         if warehouse_id:
+            try:
+                warehouse_id = self._to_int(
+                    warehouse_id,
+                    'warehouse_id'
+                )
+            except ValueError as e:
+                return self._error(str(e))
+
             picking_type_domain.append(
-                ('warehouse_id', '=', int(warehouse_id))
+                ('warehouse_id', '=', warehouse_id)
             )
 
         picking_type = PickingType.search(
@@ -198,19 +345,41 @@ class HermesStockOperationsController(http.Controller):
 
         if not picking_type:
             return self._error(
-                'Operation type not found for this company'
+                'Operation type not found for this company',
+                404
             )
 
-        partner_id = payload.get('partner_id')
+        # ------------------------------------------------------
+        # Validate partner
+        # ------------------------------------------------------
+
         partner = False
+        partner_id = payload.get('partner_id')
 
         if partner_id:
-            partner = Partner.browse(int(partner_id)).exists()
+            try:
+                partner_id = self._to_int(
+                    partner_id,
+                    'partner_id'
+                )
+            except ValueError as e:
+                return self._error(str(e))
+
+            partner = Partner.search([
+                ('id', '=', partner_id),
+                ('active', '=', True)
+            ], limit=1)
 
             if not partner:
-                return self._error('Partner not found', 404)
+                return self._error(
+                    'Partner not found',
+                    404
+                )
 
-        # Use default locations from the operation type.
+        # ------------------------------------------------------
+        # Determine source and destination locations
+        # ------------------------------------------------------
+
         source_location_id = (
             payload.get('source_location_id')
             or picking_type.default_location_src_id.id
@@ -226,20 +395,106 @@ class HermesStockOperationsController(http.Controller):
                 'Source and destination locations are required'
             )
 
-        source_location = Location.browse(
-            int(source_location_id)
-        ).exists()
+        try:
+            source_location_id = self._to_int(
+                source_location_id,
+                'source_location_id'
+            )
 
-        destination_location = Location.browse(
-            int(destination_location_id)
-        ).exists()
+            destination_location_id = self._to_int(
+                destination_location_id,
+                'destination_location_id'
+            )
+
+        except ValueError as e:
+            return self._error(str(e))
+
+        location_domain = [
+            '|',
+            ('company_id', '=', False),
+            ('company_id', '=', company.id)
+        ]
+
+        source_location = Location.search(
+            [
+                ('id', '=', source_location_id)
+            ] + location_domain,
+            limit=1
+        )
+
+        destination_location = Location.search(
+            [
+                ('id', '=', destination_location_id)
+            ] + location_domain,
+            limit=1
+        )
 
         if not source_location or not destination_location:
-            return self._error('Invalid source or destination location')
+            return self._error(
+                'Invalid source or destination location',
+                404
+            )
+
+        if source_location.usage == 'view':
+            return self._error(
+                'Source location cannot be a view location'
+            )
+
+        if destination_location.usage == 'view':
+            return self._error(
+                'Destination location cannot be a view location'
+            )
+
+        # ------------------------------------------------------
+        # Validate location usage by operation
+        # ------------------------------------------------------
+
+        if operation_type == 'incoming':
+            if source_location.usage != 'supplier':
+                return self._error(
+                    'Receipt source must be a supplier location'
+                )
+
+            if destination_location.usage != 'internal':
+                return self._error(
+                    'Receipt destination must be an internal location'
+                )
+
+        elif operation_type == 'outgoing':
+            if source_location.usage != 'internal':
+                return self._error(
+                    'Delivery source must be an internal location'
+                )
+
+            if destination_location.usage != 'customer':
+                return self._error(
+                    'Delivery destination must be a customer location'
+                )
+
+        elif operation_type == 'internal':
+            if source_location.usage != 'internal':
+                return self._error(
+                    'Transfer source must be an internal location'
+                )
+
+            if destination_location.usage != 'internal':
+                return self._error(
+                    'Transfer destination must be an internal location'
+                )
+
+        # ------------------------------------------------------
+        # Create stock move commands
+        # ------------------------------------------------------
 
         move_commands = []
 
-        for line in lines:
+        for index, line in enumerate(lines):
+
+            if not isinstance(line, dict):
+                return self._error(
+                    'Each line must be an object'
+                )
+
             product_id = line.get('product_id')
             quantity = line.get('quantity')
 
@@ -249,14 +504,22 @@ class HermesStockOperationsController(http.Controller):
                 )
 
             try:
-                quantity = float(quantity)
-            except (ValueError, TypeError):
-                return self._error('Invalid quantity')
+                product_id = self._to_int(
+                    product_id,
+                    'product_id'
+                )
 
-            if quantity <= 0:
-                return self._error('Quantity must be greater than zero')
+                quantity = self._to_quantity(quantity)
 
-            product = Product.browse(int(product_id)).exists()
+            except ValueError as e:
+                return self._error(str(e))
+
+            product = Product.search([
+                ('id', '=', product_id),
+                '|',
+                ('company_id', '=', False),
+                ('company_id', '=', company.id)
+            ], limit=1)
 
             if not product:
                 return self._error(
@@ -271,6 +534,7 @@ class HermesStockOperationsController(http.Controller):
                 )
 
             move_commands.append((0, 0, {
+                'name': product.display_name,
                 'product_id': product.id,
                 'product_uom': product.uom_id.id,
                 'product_uom_qty': quantity,
@@ -278,12 +542,16 @@ class HermesStockOperationsController(http.Controller):
                 'location_dest_id': destination_location.id,
             }))
 
+        # ------------------------------------------------------
+        # Create picking
+        # ------------------------------------------------------
+
         picking_values = {
             'picking_type_id': picking_type.id,
             'location_id': source_location.id,
             'location_dest_id': destination_location.id,
             'move_ids': move_commands,
-            'origin': payload.get('origin', 'Hermes API'),
+            'origin': payload.get('origin') or 'Hermes API',
         }
 
         if partner:
@@ -294,10 +562,10 @@ class HermesStockOperationsController(http.Controller):
 
         picking = Picking.create(picking_values)
 
-        # Confirm the picking using Odoo's workflow.
+        # Confirm Odoo workflow
         picking.action_confirm()
 
-        # Try to reserve stock for outgoing/internal operations.
+        # Try reserve stock for outgoing/internal operations
         if operation_type in ['outgoing', 'internal']:
             picking.action_assign()
 
@@ -307,9 +575,9 @@ class HermesStockOperationsController(http.Controller):
             "data": self._get_picking_data(picking)
         }, 201)
 
-    # --------------------------------------------------
-    # CREATE RECEIPT
-    # --------------------------------------------------
+    # ==========================================================
+    # 5. CREATE STOCK RECEIPT
+    # ==========================================================
 
     @http.route(
         '/api/hermes/stock-receipts',
@@ -324,12 +592,16 @@ class HermesStockOperationsController(http.Controller):
                 'incoming',
                 self._get_payload()
             )
-        except Exception as e:
-            return self._error(str(e), 500)
 
-    # --------------------------------------------------
-    # CREATE DELIVERY
-    # --------------------------------------------------
+        except Exception:
+            return self._error(
+                'Failed to create stock receipt',
+                500
+            )
+
+    # ==========================================================
+    # 6. CREATE STOCK DELIVERY
+    # ==========================================================
 
     @http.route(
         '/api/hermes/stock-deliveries',
@@ -344,12 +616,16 @@ class HermesStockOperationsController(http.Controller):
                 'outgoing',
                 self._get_payload()
             )
-        except Exception as e:
-            return self._error(str(e), 500)
 
-    # --------------------------------------------------
-    # CREATE INTERNAL TRANSFER
-    # --------------------------------------------------
+        except Exception:
+            return self._error(
+                'Failed to create stock delivery',
+                500
+            )
+
+    # ==========================================================
+    # 7. CREATE INTERNAL TRANSFER
+    # ==========================================================
 
     @http.route(
         '/api/hermes/stock-transfers',
@@ -364,12 +640,16 @@ class HermesStockOperationsController(http.Controller):
                 'internal',
                 self._get_payload()
             )
-        except Exception as e:
-            return self._error(str(e), 500)
 
-    # --------------------------------------------------
-    # ASSIGN / RESERVE STOCK
-    # --------------------------------------------------
+        except Exception:
+            return self._error(
+                'Failed to create internal transfer',
+                500
+            )
+
+    # ==========================================================
+    # 8. ASSIGN / RESERVE STOCK
+    # ==========================================================
 
     @http.route(
         '/api/hermes/stock-pickings/<int:picking_id>/assign',
@@ -386,7 +666,10 @@ class HermesStockOperationsController(http.Controller):
             ], limit=1)
 
             if not picking:
-                return self._error('Stock picking not found', 404)
+                return self._error(
+                    'Stock picking not found',
+                    404
+                )
 
             if picking.state in ['done', 'cancel']:
                 return self._error(
@@ -401,12 +684,15 @@ class HermesStockOperationsController(http.Controller):
                 "data": self._get_picking_data(picking)
             })
 
-        except Exception as e:
-            return self._error(str(e), 500)
+        except Exception:
+            return self._error(
+                'Failed to assign stock picking',
+                500
+            )
 
-    # --------------------------------------------------
-    # VALIDATE PICKING
-    # --------------------------------------------------
+    # ==========================================================
+    # 9. VALIDATE PICKING
+    # ==========================================================
 
     @http.route(
         '/api/hermes/stock-pickings/<int:picking_id>/validate',
@@ -423,49 +709,144 @@ class HermesStockOperationsController(http.Controller):
             ], limit=1)
 
             if not picking:
-                return self._error('Stock picking not found', 404)
+                return self._error(
+                    'Stock picking not found',
+                    404
+                )
 
             if picking.state == 'done':
-                return self._error('Operation already completed')
+                return self._error(
+                    'Operation already completed'
+                )
 
             if picking.state == 'cancel':
-                return self._error('Cancelled operation cannot be validated')
+                return self._error(
+                    'Cancelled operation cannot be validated'
+                )
 
             payload = self._get_payload()
             requested_moves = payload.get('moves', [])
 
-            # If quantities are supplied, map them by stock.move ID.
+            if not isinstance(requested_moves, list):
+                return self._error(
+                    'moves must be an array'
+                )
+
+            # --------------------------------------------------
+            # Map requested quantities by stock.move ID
+            # --------------------------------------------------
+
             quantity_map = {}
 
             for item in requested_moves:
-                move_id = int(item.get('move_id', 0))
-                quantity = float(item.get('quantity', 0))
 
-                if quantity < 0:
-                    return self._error('Quantity cannot be negative')
+                if not isinstance(item, dict):
+                    return self._error(
+                        'Each move must be an object'
+                    )
+
+                try:
+                    move_id = self._to_int(
+                        item.get('move_id'),
+                        'move_id'
+                    )
+
+                    quantity = self._to_quantity(
+                        item.get('quantity')
+                    )
+
+                except ValueError as e:
+                    return self._error(str(e))
+
+                move = picking.move_ids.filtered(
+                    lambda m: m.id == move_id
+                )
+
+                if not move:
+                    return self._error(
+                        'Move ID %s does not belong to this picking'
+                        % move_id
+                    )
+
+                if move_id in quantity_map:
+                    return self._error(
+                        'Duplicate move_id: %s' % move_id
+                    )
+
+                lot_id = item.get('lot_id')
+                lot_name = item.get('lot_name')
+
+                if lot_id and lot_name:
+                    return self._error(
+                        'Use either lot_id or lot_name, not both'
+                    )
+
+                if lot_id:
+                    try:
+                        lot_id = self._to_int(
+                            lot_id,
+                            'lot_id'
+                        )
+                    except ValueError as e:
+                        return self._error(str(e))
+
+                    lot = request.env['stock.lot'].search([
+                        ('id', '=', lot_id),
+                        ('product_id', '=', move.product_id.id),
+                        ('company_id', 'in', [
+                            False,
+                            picking.company_id.id
+                        ])
+                    ], limit=1)
+
+                    if not lot:
+                        return self._error(
+                            'Lot/serial number not found',
+                            404
+                        )
 
                 quantity_map[move_id] = {
                     'quantity': quantity,
-                    'lot_name': item.get('lot_name')
+                    'lot_id': lot_id,
+                    'lot_name': lot_name,
                 }
 
+            # --------------------------------------------------
+            # Process each stock move
+            # --------------------------------------------------
+
             for move in picking.move_ids:
+
                 item = quantity_map.get(move.id, {})
+
                 quantity = item.get(
                     'quantity',
                     move.product_uom_qty
                 )
+
+                lot_id = item.get('lot_id')
                 lot_name = item.get('lot_name')
 
-                if quantity <= 0:
+                if not math.isfinite(quantity) or quantity <= 0:
                     return self._error(
                         'Processed quantity must be greater than zero'
                     )
 
-                if move.product_id.tracking != 'none' and not lot_name:
+                if move.product_id.tracking != 'none':
+                    if not lot_id and not lot_name:
+                        return self._error(
+                            'Lot/serial number is required for %s'
+                            % move.product_id.display_name
+                        )
+
+                # A single serial number represents one unit.
+                if (
+                    move.product_id.tracking == 'serial'
+                    and quantity != 1
+                ):
                     return self._error(
-                        'Lot/serial number is required for %s'
-                        % move.product_id.display_name
+                        'Serial-tracked products must be processed '
+                        'one serial number per move line'
                     )
 
                 move_lines = move.move_line_ids
@@ -473,20 +854,27 @@ class HermesStockOperationsController(http.Controller):
                 if move_lines:
                     first_line = move_lines[0]
 
-                    first_line.write({
+                    line_values = {
                         'quantity': quantity,
                         'picked': True,
-                    })
+                    }
 
-                    # Do not leave additional generated lines picked.
+                    if lot_id:
+                        line_values['lot_id'] = lot_id
+                        line_values['lot_name'] = False
+
+                    elif lot_name:
+                        line_values['lot_id'] = False
+                        line_values['lot_name'] = lot_name
+
+                    first_line.write(line_values)
+
+                    # Clear additional automatically generated lines.
                     for extra_line in move_lines[1:]:
                         extra_line.write({
                             'quantity': 0,
                             'picked': False,
                         })
-
-                    if lot_name:
-                        first_line.write({'lot_name': lot_name})
 
                 else:
                     line_values = {
@@ -500,22 +888,42 @@ class HermesStockOperationsController(http.Controller):
                         'picked': True,
                     }
 
-                    if lot_name:
+                    if lot_id:
+                        line_values['lot_id'] = lot_id
+
+                    elif lot_name:
                         line_values['lot_name'] = lot_name
 
-                    request.env['stock.move.line'].create(line_values)
+                    request.env['stock.move.line'].create(
+                        line_values
+                    )
+
+            # --------------------------------------------------
+            # Execute official Odoo validation
+            # --------------------------------------------------
 
             result = picking.button_validate()
 
-            # Odoo may return an action for a wizard instead of completing
-            # the operation immediately.
+            # Odoo may return a wizard action.
             if isinstance(result, dict):
                 return self._response({
-                    "success": True,
-                    "message": "Odoo requires an additional validation step",
+                    "success": False,
+                    "requires_additional_step": True,
+                    "message": (
+                        "Odoo requires an additional validation step"
+                    ),
                     "validation_action": result,
                     "data": self._get_picking_data(picking)
-                })
+                }, 409)
+
+            if picking.state != 'done':
+                return self._response({
+                    "success": False,
+                    "message": (
+                        "Picking validation did not complete"
+                    ),
+                    "data": self._get_picking_data(picking)
+                }, 409)
 
             return self._response({
                 "success": True,
@@ -523,47 +931,166 @@ class HermesStockOperationsController(http.Controller):
                 "data": self._get_picking_data(picking)
             })
 
-        except Exception as e:
-            return self._error(str(e), 500)
+        except Exception:
+            return self._error(
+                'Failed to validate stock picking. Check Odoo server logs.',
+                500
+            )
 
-    # --------------------------------------------------
-    # CANCEL PICKING
-    # --------------------------------------------------
-    # --------------------------------------------------
-    # STOCK ADJUSTMENT HELPERS
-    # --------------------------------------------------
-
-    def _get_adjustment_data(self, move):
-        return {
-            "id": move.id,
-            "reference": move.reference,
-            "product_id": move.product_id.id,
-            "product_name": move.product_id.display_name,
-            "quantity": move.quantity,
-            "uom": move.product_uom.name,
-            "source_location": (
-                move.location_id.complete_name
-                if move.location_id else False
-            ),
-            "destination_location": (
-                move.location_dest_id.complete_name
-                if move.location_dest_id else False
-            ),
-            "date": str(move.date) if move.date else False,
-            "state": move.state,
-        }
-
-    # --------------------------------------------------
-    # CREATE STOCK ADJUSTMENT
-    # --------------------------------------------------
+    # ==========================================================
+    # 10. CANCEL PICKING
+    # ==========================================================
 
     @http.route(
-    '/api/hermes/stock-scraps',
-    type='http',
-    auth='bearer',
-    methods=['POST'],
-    csrf=False
-)
+        '/api/hermes/stock-pickings/<int:picking_id>/cancel',
+        type='http',
+        auth='bearer',
+        methods=['POST'],
+        csrf=False
+    )
+    def cancel_stock_picking(self, picking_id, **kwargs):
+        try:
+            picking = request.env['stock.picking'].search([
+                ('id', '=', picking_id),
+                ('company_id', '=', request.env.company.id)
+            ], limit=1)
+
+            if not picking:
+                return self._error(
+                    'Stock picking not found',
+                    404
+                )
+
+            if picking.state == 'done':
+                return self._error(
+                    'Completed operation cannot be cancelled directly'
+                )
+
+            if picking.state == 'cancel':
+                return self._error(
+                    'Operation is already cancelled'
+                )
+
+            picking.action_cancel()
+
+            return self._response({
+                "success": True,
+                "message": "Stock operation cancelled",
+                "data": self._get_picking_data(picking)
+            })
+
+        except Exception:
+            return self._error(
+                'Failed to cancel stock picking',
+                500
+            )
+
+    # ==========================================================
+    # 11. GET STOCK ADJUSTMENTS
+    # ==========================================================
+
+    @http.route(
+        '/api/hermes/stock-adjustments',
+        type='http',
+        auth='bearer',
+        methods=['GET'],
+        csrf=False
+    )
+    def get_stock_adjustments(self, **kwargs):
+        try:
+            Move = request.env['stock.move']
+
+            if 'is_inventory' not in Move._fields:
+                return self._error(
+                    'Inventory adjustment identification is not '
+                    'supported by the current stock.move model',
+                    501
+                )
+
+            domain = [
+                ('company_id', '=', request.env.company.id),
+                ('is_inventory', '=', True)
+            ]
+
+            product_id = request.params.get('product_id')
+
+            if product_id:
+                try:
+                    product_id = self._to_int(
+                        product_id,
+                        'product_id'
+                    )
+                except ValueError as e:
+                    return self._error(str(e))
+
+                domain.append(
+                    ('product_id', '=', product_id)
+                )
+
+            state = request.params.get('state')
+
+            if state:
+                allowed_states = [
+                    'draft',
+                    'waiting',
+                    'confirmed',
+                    'partially_available',
+                    'assigned',
+                    'done',
+                    'cancel'
+                ]
+
+                if state not in allowed_states:
+                    return self._error(
+                        'Invalid stock move state'
+                    )
+
+                domain.append(
+                    ('state', '=', state)
+                )
+
+            limit, offset = self._get_pagination()
+
+            total = Move.search_count(domain)
+
+            records = Move.search(
+                domain,
+                limit=limit,
+                offset=offset,
+                order='date desc, id desc'
+            )
+
+            return self._response({
+                "success": True,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "data": [
+                    self._get_adjustment_data(move)
+                    for move in records
+                ]
+            })
+
+        except ValueError as e:
+            return self._error(str(e), 400)
+
+        except Exception:
+            return self._error(
+                'Failed to retrieve stock adjustments',
+                500
+            )
+
+    # ==========================================================
+    # 12. CREATE STOCK SCRAP
+    # ==========================================================
+
+    @http.route(
+        '/api/hermes/stock-scraps',
+        type='http',
+        auth='bearer',
+        methods=['POST'],
+        csrf=False
+    )
     def create_stock_scrap(self, **kwargs):
         try:
             payload = self._get_payload()
@@ -571,25 +1098,39 @@ class HermesStockOperationsController(http.Controller):
             product_id = payload.get('product_id')
             location_id = payload.get('location_id')
             quantity = payload.get('quantity')
+            scrap_location_id = payload.get('scrap_location_id')
 
-            if not product_id or not location_id or quantity is None:
+            if (
+                not product_id
+                or not location_id
+                or quantity is None
+                or not scrap_location_id
+            ):
                 return self._error(
-                    'product_id, location_id and quantity are required'
+                    'product_id, location_id, quantity and '
+                    'scrap_location_id are required'
                 )
 
             try:
-                product_id = int(product_id)
-                location_id = int(location_id)
-                quantity = float(quantity)
-            except (ValueError, TypeError):
-                return self._error(
-                    'Invalid product, location or quantity'
+                product_id = self._to_int(
+                    product_id,
+                    'product_id'
                 )
 
-            if quantity <= 0 or not math.isfinite(quantity):
-                return self._error(
-                    'quantity must be a valid number greater than zero'
+                location_id = self._to_int(
+                    location_id,
+                    'location_id'
                 )
+
+                scrap_location_id = self._to_int(
+                    scrap_location_id,
+                    'scrap_location_id'
+                )
+
+                quantity = self._to_quantity(quantity)
+
+            except ValueError as e:
+                return self._error(str(e))
 
             company = request.env.company
 
@@ -597,9 +1138,10 @@ class HermesStockOperationsController(http.Controller):
             Location = request.env['stock.location']
             Scrap = request.env['stock.scrap']
 
-            # ---------------------------------------------------------
-            # 1. Validate product
-            # ---------------------------------------------------------
+            # --------------------------------------------------
+            # Validate product
+            # --------------------------------------------------
+
             product = Product.search([
                 ('id', '=', product_id),
                 '|',
@@ -608,16 +1150,20 @@ class HermesStockOperationsController(http.Controller):
             ], limit=1)
 
             if not product:
-                return self._error('Product not found', 404)
+                return self._error(
+                    'Product not found',
+                    404
+                )
 
             if not product.is_storable:
                 return self._error(
                     'Product must be a storable product'
                 )
 
-            # ---------------------------------------------------------
-            # 2. Validate source location
-            # ---------------------------------------------------------
+            # --------------------------------------------------
+            # Validate source location
+            # --------------------------------------------------
+
             location = Location.search([
                 ('id', '=', location_id),
                 ('usage', '=', 'internal'),
@@ -632,10 +1178,30 @@ class HermesStockOperationsController(http.Controller):
                     404
                 )
 
-            # ---------------------------------------------------------
-            # 3. Validate lot / serial
-            # ---------------------------------------------------------
+            # --------------------------------------------------
+            # Validate scrap destination
+            # --------------------------------------------------
+
+            scrap_location = Location.search([
+                ('id', '=', scrap_location_id),
+                ('usage', '=', 'inventory'),
+                '|',
+                ('company_id', '=', False),
+                ('company_id', '=', company.id)
+            ], limit=1)
+
+            if not scrap_location:
+                return self._error(
+                    'Inventory loss destination location not found',
+                    404
+                )
+
+            # --------------------------------------------------
+            # Validate lot / serial
+            # --------------------------------------------------
+
             lot_id = payload.get('lot_id')
+            lot = False
 
             if product.tracking != 'none' and not lot_id:
                 return self._error(
@@ -644,14 +1210,20 @@ class HermesStockOperationsController(http.Controller):
 
             if lot_id:
                 try:
-                    lot_id = int(lot_id)
-                except (ValueError, TypeError):
-                    return self._error('Invalid lot_id')
+                    lot_id = self._to_int(
+                        lot_id,
+                        'lot_id'
+                    )
+                except ValueError as e:
+                    return self._error(str(e))
 
                 lot = request.env['stock.lot'].search([
                     ('id', '=', lot_id),
                     ('product_id', '=', product.id),
-                    ('company_id', 'in', [False, company.id])
+                    ('company_id', 'in', [
+                        False,
+                        company.id
+                    ])
                 ], limit=1)
 
                 if not lot:
@@ -660,50 +1232,25 @@ class HermesStockOperationsController(http.Controller):
                         404
                     )
 
-            # ---------------------------------------------------------
-            # 4. Determine scrap location
-            # ---------------------------------------------------------
-            scrap_location_id = payload.get('scrap_location_id')
-
-            if scrap_location_id:
-                try:
-                    scrap_location_id = int(scrap_location_id)
-                except (ValueError, TypeError):
-                    return self._error(
-                        'Invalid scrap_location_id'
-                    )
-
-                scrap_location = Location.search([
-                    ('id', '=', scrap_location_id),
-                    ('usage', '=', 'inventory'),
-                    '|',
-                    ('company_id', '=', False),
-                    ('company_id', '=', company.id)
-                ], limit=1)
-
-            else:
-                # Odoo installation may not have a default scrap location.
-                # Therefore, find an inventory-loss location belonging
-                # to the current company.
-                scrap_location = Location.search([
-                    ('usage', '=', 'inventory'),
-                    '|',
-                    ('company_id', '=', False),
-                    ('company_id', '=', company.id)
-                ], limit=1)
-
-            if not scrap_location:
+            # Serial number scrap quantity must be one.
+            if (
+                product.tracking == 'serial'
+                and quantity != 1
+            ):
                 return self._error(
-                    'Scrap location is not configured in Odoo'
+                    'Serial-tracked products must be scrapped '
+                    'one serial number at a time'
                 )
 
-            # ---------------------------------------------------------
-            # 5. Check available stock
-            # ---------------------------------------------------------
+            # --------------------------------------------------
+            # Check available stock
+            # --------------------------------------------------
+
             quant_domain = [
                 ('product_id', '=', product.id),
                 ('location_id', '=', location.id),
-                ('lot_id', '=', lot_id or False),
+                ('lot_id', '=', lot.id if lot else False),
+                ('company_id', '=', company.id)
             ]
 
             quants = request.env['stock.quant'].search(
@@ -720,288 +1267,9 @@ class HermesStockOperationsController(http.Controller):
                     % available_quantity
                 )
 
-            # ---------------------------------------------------------
-            # 6. Create Odoo Scrap document
-            # ---------------------------------------------------------
-            scrap_values = {
-                'product_id': product.id,
-                'scrap_qty': quantity,
-                'product_uom_id': product.uom_id.id,
-                'location_id': location.id,
-                'scrap_location_id': scrap_location.id,
-                'company_id': company.id,
-                'origin': payload.get(
-                    'reason',
-                    payload.get(
-                        'origin',
-                        'Hermes API'
-                    )
-                ),
-            }
-
-            if lot_id:
-                scrap_values['lot_id'] = lot_id
-
-            scrap = Scrap.create(scrap_values)
-
-            # ---------------------------------------------------------
-            # 7. Execute official Odoo Scrap workflow
-            # ---------------------------------------------------------
-            scrap.action_validate()
-
-            return self._response({
-                "success": True,
-                "message": "Stock scrap validated",
-                "data": self._get_scrap_data(scrap)
-            }, 201)
-
-        except Exception as e:
-            return self._error(str(e), 500)
-
-    # --------------------------------------------------
-    # GET STOCK ADJUSTMENTS
-    # --------------------------------------------------
-
-    @http.route(
-        '/api/hermes/stock-adjustments',
-        type='http',
-        auth='bearer',
-        methods=['GET'],
-        csrf=False
-    )
-    def get_stock_adjustments(self, **kwargs):
-        try:
-            Move = request.env['stock.move']
-
-            domain = [
-                ('company_id', '=', request.env.company.id)
-            ]
-
-            # Odoo versions may expose an explicit inventory flag.
-            # Check the field before using it in a domain.
-            if 'is_inventory' in Move._fields:
-                domain.append(('is_inventory', '=', True))
-            else:
-                domain.append(
-                    ('reference', 'ilike', 'Inventory Adjustment')
-                )
-
-            product_id = request.params.get('product_id')
-
-            if product_id:
-                domain.append(('product_id', '=', int(product_id)))
-
-            state = request.params.get('state')
-
-            if state:
-                domain.append(('state', '=', state))
-
-            limit = min(
-                max(int(request.params.get('limit', 50)), 1),
-                100
-            )
-            offset = max(int(request.params.get('offset', 0)), 0)
-
-            records = Move.search(
-                domain,
-                limit=limit,
-                offset=offset,
-                order='date desc'
-            )
-
-            return self._response({
-                "success": True,
-                "total": len(records),
-                "limit": limit,
-                "offset": offset,
-                "data": [
-                    self._get_adjustment_data(move)
-                    for move in records
-                ]
-            })
-
-        except Exception as e:
-            return self._error(str(e), 500)
-
-    # --------------------------------------------------
-    # SCRAP HELPERS
-    # --------------------------------------------------
-
-    def _get_scrap_data(self, scrap):
-        return {
-            "id": scrap.id,
-            "name": scrap.name,
-            "product_id": scrap.product_id.id,
-            "product_name": scrap.product_id.display_name,
-            "quantity": scrap.scrap_qty,
-            "uom": scrap.product_uom_id.name,
-            "source_location": [
-                scrap.location_id.id,
-                scrap.location_id.complete_name
-            ],
-            "scrap_location": [
-                scrap.scrap_location_id.id,
-                scrap.scrap_location_id.complete_name
-            ],
-            "state": scrap.state,
-            "origin": scrap.origin,
-            "date_done": (
-                str(scrap.date_done)
-                if scrap.date_done else False
-            ),
-            "company": [
-                scrap.company_id.id,
-                scrap.company_id.name
-            ],
-        }
-
-    # --------------------------------------------------
-    # CREATE STOCK SCRAP
-    # --------------------------------------------------
-
-    @http.route(
-        '/api/hermes/stock-scraps',
-        type='http',
-        auth='bearer',
-        methods=['POST'],
-        csrf=False
-    )
-    def create_stock_scrap(self, **kwargs):
-        try:
-            payload = self._get_payload()
-
-            product_id = payload.get('product_id')
-            location_id = payload.get('location_id')
-            quantity = payload.get('quantity')
-
-            if not product_id or not location_id or quantity is None:
-                return self._error(
-                    'product_id, location_id and quantity are required'
-                )
-
-            try:
-                product_id = int(product_id)
-                location_id = int(location_id)
-                quantity = float(quantity)
-            except (ValueError, TypeError):
-                return self._error('Invalid product, location or quantity')
-
-            if quantity <= 0 or not math.isfinite(quantity):
-                return self._error(
-                    'quantity must be a valid number greater than zero'
-                )
-
-            company = request.env.company
-            Product = request.env['product.product']
-            Location = request.env['stock.location']
-            Scrap = request.env['stock.scrap']
-
-            product = Product.search([
-                ('id', '=', product_id),
-                '|',
-                ('company_id', '=', False),
-                ('company_id', '=', company.id)
-            ], limit=1)
-
-            if not product:
-                return self._error('Product not found', 404)
-
-            if not product.is_storable:
-                return self._error(
-                    'Product must be a storable product'
-                )
-
-            location = Location.search([
-                ('id', '=', location_id),
-                ('usage', '=', 'internal'),
-                '|',
-                ('company_id', '=', False),
-                ('company_id', '=', company.id)
-            ], limit=1)
-
-            if not location:
-                return self._error(
-                    'Internal source location not found',
-                    404
-                )
-
-            lot_id = payload.get('lot_id')
-
-            if product.tracking != 'none' and not lot_id:
-                return self._error(
-                    'lot_id is required for tracked products'
-                )
-
-            if lot_id:
-                try:
-                    lot_id = int(lot_id)
-                except (ValueError, TypeError):
-                    return self._error('Invalid lot_id')
-
-                lot = request.env['stock.lot'].search([
-                    ('id', '=', lot_id),
-                    ('product_id', '=', product.id),
-                    ('company_id', 'in', [False, company.id])
-                ], limit=1)
-
-                if not lot:
-                    return self._error('Lot/serial number not found', 404)
-
-            # Find the configured scrap location.
-            scrap_location_id = payload.get('scrap_location_id')
-
-            if scrap_location_id:
-                try:
-                    scrap_location_id = int(scrap_location_id)
-                except (ValueError, TypeError):
-                    return self._error('Invalid scrap_location_id')
-
-                scrap_location = Location.search([
-                    ('id', '=', scrap_location_id),
-                    ('scrap_location', '=', True),
-                    '|',
-                    ('company_id', '=', False),
-                    ('company_id', '=', company.id)
-                ], limit=1)
-            else:
-                scrap_location = request.env.ref(
-                    'stock.scrap.stock_location_scrapped',
-                    raise_if_not_found=False
-                )
-
-                if not scrap_location:
-                    scrap_location = Location.search([
-                        ('scrap_location', '=', True),
-                        '|',
-                        ('company_id', '=', False),
-                        ('company_id', '=', company.id)
-                    ], limit=1)
-
-            if not scrap_location:
-                return self._error(
-                    'Scrap location is not configured in Odoo'
-                )
-
-            if not scrap_location.scrap_location:
-                return self._error(
-                    'Destination must be configured as a scrap location'
-                )
-
-            # Check available stock before creating the scrap.
-            quant_domain = [
-                ('product_id', '=', product.id),
-                ('location_id', '=', location.id),
-                ('lot_id', '=', lot_id or False),
-            ]
-
-            quants = request.env['stock.quant'].search(quant_domain)
-            available_quantity = sum(quants.mapped('available_quantity'))
-
-            if quantity > available_quantity:
-                return self._error(
-                    'Insufficient available stock. Available: %s'
-                    % available_quantity
-                )
+            # --------------------------------------------------
+            # Create Odoo scrap document
+            # --------------------------------------------------
 
             scrap_values = {
                 'product_id': product.id,
@@ -1010,18 +1278,22 @@ class HermesStockOperationsController(http.Controller):
                 'location_id': location.id,
                 'scrap_location_id': scrap_location.id,
                 'company_id': company.id,
+
                 'origin': payload.get(
                     'reason',
                     payload.get('origin', 'Hermes API')
                 ),
             }
 
-            if lot_id:
-                scrap_values['lot_id'] = lot_id
+            if lot:
+                scrap_values['lot_id'] = lot.id
 
             scrap = Scrap.create(scrap_values)
 
-            # Execute Odoo's official scrap workflow.
+            # --------------------------------------------------
+            # Execute official Odoo scrap workflow
+            # --------------------------------------------------
+
             scrap.action_validate()
 
             return self._response({
@@ -1030,12 +1302,15 @@ class HermesStockOperationsController(http.Controller):
                 "data": self._get_scrap_data(scrap)
             }, 201)
 
-        except Exception as e:
-            return self._error(str(e), 500)
+        except Exception:
+            return self._error(
+                'Failed to create stock scrap. Check Odoo server logs.',
+                500
+            )
 
-    # --------------------------------------------------
-    # GET STOCK SCRAPS
-    # --------------------------------------------------
+    # ==========================================================
+    # 13. GET STOCK SCRAPS
+    # ==========================================================
 
     @http.route(
         '/api/hermes/stock-scraps',
@@ -1055,18 +1330,38 @@ class HermesStockOperationsController(http.Controller):
             product_id = request.params.get('product_id')
 
             if product_id:
-                domain.append(('product_id', '=', int(product_id)))
+                try:
+                    product_id = self._to_int(
+                        product_id,
+                        'product_id'
+                    )
+                except ValueError as e:
+                    return self._error(str(e))
+
+                domain.append(
+                    ('product_id', '=', product_id)
+                )
 
             state = request.params.get('state')
 
             if state:
-                domain.append(('state', '=', state))
+                allowed_states = [
+                    'draft',
+                    'done'
+                ]
 
-            limit = min(
-                max(int(request.params.get('limit', 50)), 1),
-                100
-            )
-            offset = max(int(request.params.get('offset', 0)), 0)
+                if state not in allowed_states:
+                    return self._error(
+                        'Invalid scrap state'
+                    )
+
+                domain.append(
+                    ('state', '=', state)
+                )
+
+            limit, offset = self._get_pagination()
+
+            total = Scrap.search_count(domain)
 
             records = Scrap.search(
                 domain,
@@ -1077,7 +1372,7 @@ class HermesStockOperationsController(http.Controller):
 
             return self._response({
                 "success": True,
-                "total": len(records),
+                "total": total,
                 "limit": limit,
                 "offset": offset,
                 "data": [
@@ -1086,41 +1381,11 @@ class HermesStockOperationsController(http.Controller):
                 ]
             })
 
-        except Exception as e:
-            return self._error(str(e), 500)
-        
-    @http.route(
-        '/api/hermes/stock-pickings/<int:picking_id>/cancel',
-        type='http',
-        auth='bearer',
-        methods=['POST'],
-        csrf=False
-    )
-    def cancel_stock_picking(self, picking_id, **kwargs):
-        try:
-            picking = request.env['stock.picking'].search([
-                ('id', '=', picking_id),
-                ('company_id', '=', request.env.company.id)
-            ], limit=1)
+        except ValueError as e:
+            return self._error(str(e), 400)
 
-            if not picking:
-                return self._error('Stock picking not found', 404)
-
-            if picking.state == 'done':
-                return self._error(
-                    'Completed operation cannot be cancelled directly'
-                )
-
-            if picking.state == 'cancel':
-                return self._error('Operation is already cancelled')
-
-            picking.action_cancel()
-
-            return self._response({
-                "success": True,
-                "message": "Stock operation cancelled",
-                "data": self._get_picking_data(picking)
-            })
-
-        except Exception as e:
-            return self._error(str(e), 500)
+        except Exception:
+            return self._error(
+                'Failed to retrieve stock scraps',
+                500
+            )

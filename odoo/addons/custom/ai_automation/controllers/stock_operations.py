@@ -1,8 +1,11 @@
 
+import logging
 import math
 
 from odoo import http
 from odoo.http import request
+
+_logger = logging.getLogger(__name__)
 
 
 class HermesStockOperationsController(http.Controller):
@@ -19,6 +22,9 @@ class HermesStockOperationsController(http.Controller):
             "success": False,
             "error": message
         }, status)
+
+    def _log_exception(self, message):
+        _logger.exception("%s", message)
 
     def _get_payload(self):
         payload = request.httprequest.get_json(silent=True)
@@ -131,7 +137,7 @@ class HermesStockOperationsController(http.Controller):
                 scrap.scrap_location_id.id,
                 scrap.scrap_location_id.complete_name
             ],
-
+    
             "state": scrap.state,
             "origin": scrap.origin,
 
@@ -252,6 +258,7 @@ class HermesStockOperationsController(http.Controller):
             return self._error(str(e), 400)
 
         except Exception:
+            self._log_exception('Failed to retrieve stock pickings')
             return self._error(
                 'Failed to retrieve stock pickings',
                 500
@@ -287,6 +294,7 @@ class HermesStockOperationsController(http.Controller):
             })
 
         except Exception:
+            self._log_exception('Failed to retrieve stock picking')
             return self._error(
                 'Failed to retrieve stock picking',
                 500
@@ -534,7 +542,6 @@ class HermesStockOperationsController(http.Controller):
                 )
 
             move_commands.append((0, 0, {
-                'name': product.display_name,
                 'product_id': product.id,
                 'product_uom': product.uom_id.id,
                 'product_uom_qty': quantity,
@@ -594,6 +601,7 @@ class HermesStockOperationsController(http.Controller):
             )
 
         except Exception:
+            self._log_exception('Failed to create stock receipt')
             return self._error(
                 'Failed to create stock receipt',
                 500
@@ -618,6 +626,7 @@ class HermesStockOperationsController(http.Controller):
             )
 
         except Exception:
+            self._log_exception('Failed to create stock delivery')
             return self._error(
                 'Failed to create stock delivery',
                 500
@@ -642,6 +651,7 @@ class HermesStockOperationsController(http.Controller):
             )
 
         except Exception:
+            self._log_exception('Failed to create internal transfer')
             return self._error(
                 'Failed to create internal transfer',
                 500
@@ -685,6 +695,7 @@ class HermesStockOperationsController(http.Controller):
             })
 
         except Exception:
+            self._log_exception('Failed to assign stock picking')
             return self._error(
                 'Failed to assign stock picking',
                 500
@@ -932,6 +943,7 @@ class HermesStockOperationsController(http.Controller):
             })
 
         except Exception:
+            self._log_exception('Failed to validate stock picking')
             return self._error(
                 'Failed to validate stock picking. Check Odoo server logs.',
                 500
@@ -980,6 +992,7 @@ class HermesStockOperationsController(http.Controller):
             })
 
         except Exception:
+            self._log_exception('Failed to cancel stock picking')
             return self._error(
                 'Failed to cancel stock picking',
                 500
@@ -1075,6 +1088,7 @@ class HermesStockOperationsController(http.Controller):
             return self._error(str(e), 400)
 
         except Exception:
+            self._log_exception('Failed to retrieve stock adjustments')
             return self._error(
                 'Failed to retrieve stock adjustments',
                 500
@@ -1303,6 +1317,7 @@ class HermesStockOperationsController(http.Controller):
             }, 201)
 
         except Exception:
+            self._log_exception('Failed to create stock scrap')
             return self._error(
                 'Failed to create stock scrap. Check Odoo server logs.',
                 500
@@ -1385,6 +1400,7 @@ class HermesStockOperationsController(http.Controller):
             return self._error(str(e), 400)
 
         except Exception:
+            self._log_exception('Failed to retrieve stock scraps')
             return self._error(
                 'Failed to retrieve stock scraps',
                 500

@@ -219,15 +219,30 @@ class HermesPurchaseController(http.Controller):
                         404,
                     )
 
+                default_uom = (
+                    product.uom_po_id
+                    if "uom_po_id" in product._fields
+                    else product.uom_id
+                )
                 uom_id = item.get("uom_id")
-                uom = request.env["uom.uom"].sudo().browse(
-                    int(uom_id)
-                ).exists() if uom_id else product.uom_po_id
+                if uom_id:
+                    try:
+                        uom = request.env["uom.uom"].sudo().browse(
+                            int(uom_id)
+                        ).exists()
+                    except (TypeError, ValueError):
+                        return self._error(
+                            f"Line ke-{index}: uom_id tidak valid"
+                        )
+                else:
+                    uom = default_uom
 
                 if not uom:
-                    uom = product.uom_id
+                    return self._error(
+                        f"Line ke-{index}: UoM produk tidak ditemukan"
+                    )
 
-                if uom.category_id != product.uom_po_id.category_id:
+                if uom.category_id != default_uom.category_id:
                     return self._error(
                         f"UoM pada line ke-{index} tidak sesuai "
                         "dengan kategori satuan produk"

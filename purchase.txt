@@ -1,0 +1,14 @@
+# check partner id
+vendors = env['res.partner'].search([
+    ('supplier_rank', '>', 0),
+    ('active', '=', True)
+])
+
+for vendor in vendors:
+    print(
+        vendor.id,
+        vendor.name,
+        vendor.supplier_rank
+    )
+
+    

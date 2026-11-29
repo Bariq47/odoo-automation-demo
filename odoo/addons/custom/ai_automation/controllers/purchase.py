@@ -5,13 +5,34 @@ import math
 from odoo import http
 from odoo.http import request
 
+
 _logger = logging.getLogger(__name__)
 
-    
-class hermesPurchaseController(http.Controller):    
-    # ==========================================================
-    # PURCHASE HELPERS
-    # ==========================================================
+
+class HermesPurchaseController(http.Controller):
+
+    # ---------------------------------------------------------
+    # COMMON RESPONSE
+    # ---------------------------------------------------------
+
+    def _response(self, data, status=200):
+        return request.make_json_response(data, status=status)
+
+    def _error(self, message, status=400):
+        return self._response({
+            "success": False,
+            "error": message,
+        }, status)
+
+    def _get_payload(self):
+        return request.get_json_data() or {}
+
+    def _get_company(self):
+        return request.env.company
+
+    # ---------------------------------------------------------
+    # PURCHASE SERIALIZER
+    # ---------------------------------------------------------
 
     def _get_purchase_data(self, purchase):
         return {
@@ -24,10 +45,7 @@ class hermesPurchaseController(http.Controller):
                 "name": purchase.partner_id.name,
             } if purchase.partner_id else False,
 
-            "date_order": (
-                str(purchase.date_order)
-                if purchase.date_order else False
-            ),
+            "date_order": str(purchase.date_order) if purchase.date_order else False,
 
             "currency": {
                 "id": purchase.currency_id.id,
@@ -43,7 +61,7 @@ class hermesPurchaseController(http.Controller):
 
             "receipt_status": (
                 purchase.receipt_status
-                if 'receipt_status' in purchase._fields
+                if "receipt_status" in purchase._fields
                 else False
             ),
 
@@ -73,6 +91,7 @@ class hermesPurchaseController(http.Controller):
                     "price_unit": line.price_unit,
                     "subtotal": line.price_subtotal,
                     "total": line.price_total,
+
                     "taxes": [
                         {
                             "id": tax.id,
@@ -80,6 +99,7 @@ class hermesPurchaseController(http.Controller):
                         }
                         for tax in line.taxes_id
                     ],
+
                     "date_planned": (
                         str(line.date_planned)
                         if line.date_planned else False
@@ -95,339 +115,243 @@ class hermesPurchaseController(http.Controller):
             },
         }
 
-    # ==========================================================
+    # ---------------------------------------------------------
     # CREATE PURCHASE / RFQ
-    # ==========================================================
+    # POST /api/hermes/purchases
+    # ---------------------------------------------------------
 
     @http.route(
-        '/api/hermes/purchases',
-        type='http',
-        auth='bearer',
-        methods=['POST'],
-        csrf=False
+        "/api/hermes/purchases",
+        type="http",
+        auth="none",
+        methods=["POST"],
+        csrf=False,
     )
     def create_purchase(self, **kwargs):
+
         try:
             payload = self._get_payload()
+            company = self._get_company()
 
-            company = request.env.company
+            partner_id = payload.get("partner_id")
+            lines = payload.get("lines")
 
-            Purchase = request.env['purchase.order']
-            Partner = request.env['res.partner']
-            Product = request.env['product.product']
+            if not partner_id:
+                return self._error("partner_id wajib diisi")
 
-            # --------------------------------------------------
-            # 1. Validate vendor
-            # --------------------------------------------------
-
-            vendor_id = payload.get('partner_id')
-
-            if not vendor_id:
-                return self._error('partner_id is required')
+            if not isinstance(lines, list) or not lines:
+                return self._error("Minimal harus ada satu purchase line")
 
             try:
-                vendor_id = int(vendor_id)
-            except (ValueError, TypeError):
-                return self._error('Invalid partner_id')
+                partner_id = int(partner_id)
+            except (TypeError, ValueError):
+                return self._error("partner_id harus berupa integer")
+
+            Partner = request.env["res.partner"].sudo()
 
             vendor = Partner.search([
-                ('id', '=', vendor_id),
-                ('supplier_rank', '>', 0),
-                '|',
-                ('company_id', '=', False),
-                ('company_id', '=', company.id),
+                ("id", "=", partner_id),
+                ("supplier_rank", ">", 0),
+                "|",
+                ("company_id", "=", False),
+                ("company_id", "=", company.id),
             ], limit=1)
 
             if not vendor:
                 return self._error(
-                    'Vendor not found or partner is not a supplier',
-                    404
-                )
+                    "Vendor tidak ditemukan atau bukan supplier"
+                , 404)
 
-            # --------------------------------------------------
-            # 2. Validate purchase lines
-            # --------------------------------------------------
+            Product = request.env["product.product"].sudo()
+            OrderLine = request.env["purchase.order.line"].sudo()
 
-            lines = payload.get('lines')
+            order_lines = []
 
-            if not isinstance(lines, list) or not lines:
-                return self._error(
-                    'lines must be a non-empty array'
-                )
+            for index, item in enumerate(lines, start=1):
 
-            line_commands = []
-
-            for index, line in enumerate(lines):
-
-                if not isinstance(line, dict):
+                if not isinstance(item, dict):
                     return self._error(
-                        'Invalid line at index %s' % index
+                        f"Line ke-{index} harus berupa object"
                     )
 
-                product_id = line.get('product_id')
-                quantity = line.get('quantity')
-                price_unit = line.get('price_unit')
+                product_id = item.get("product_id")
+                quantity = item.get("quantity")
+                price_unit = item.get("price_unit")
 
-                if not product_id:
+                if not product_id or quantity is None or price_unit is None:
                     return self._error(
-                        'product_id is required at line %s' % index
-                    )
-
-                if quantity is None or price_unit is None:
-                    return self._error(
-                        'quantity and price_unit are required '
-                        'at line %s' % index
+                        f"Line ke-{index}: product_id, quantity, "
+                        "dan price_unit wajib diisi"
                     )
 
                 try:
                     product_id = int(product_id)
                     quantity = float(quantity)
                     price_unit = float(price_unit)
-                except (ValueError, TypeError):
+                except (TypeError, ValueError):
                     return self._error(
-                        'Invalid product_id, quantity or price_unit '
-                        'at line %s' % index
+                        f"Line ke-{index}: nilai ID, quantity, "
+                        "atau price_unit tidak valid"
                     )
 
-                if (
-                    not math.isfinite(quantity)
-                    or not math.isfinite(price_unit)
-                ):
+                if not math.isfinite(quantity) or quantity <= 0:
                     return self._error(
-                        'Quantity and price must be finite numbers'
+                        f"Line ke-{index}: quantity harus lebih dari 0"
                     )
 
-                if quantity <= 0:
+                if not math.isfinite(price_unit) or price_unit < 0:
                     return self._error(
-                        'Quantity must be greater than zero'
-                    )
-
-                if price_unit < 0:
-                    return self._error(
-                        'Price cannot be negative'
+                        f"Line ke-{index}: price_unit tidak boleh negatif"
                     )
 
                 product = Product.search([
-                    ('id', '=', product_id),
-                    ('purchase_ok', '=', True),
-                    '|',
-                    ('company_id', '=', False),
-                    ('company_id', '=', company.id),
+                    ("id", "=", product_id),
+                    ("purchase_ok", "=", True),
+                    "|",
+                    ("company_id", "=", False),
+                    ("company_id", "=", company.id),
                 ], limit=1)
 
                 if not product:
                     return self._error(
-                        'Purchasable product %s not found'
-                        % product_id,
-                        404
+                        f"Product ID {product_id} tidak ditemukan "
+                        "atau tidak dapat dibeli",
+                        404,
                     )
 
-                # Use the product's Purchase UoM.
-                purchase_uom = product.uom_po_id
+                uom_id = item.get("uom_id")
+                uom = request.env["uom.uom"].sudo().browse(
+                    int(uom_id)
+                ).exists() if uom_id else product.uom_po_id
 
-                if not purchase_uom:
-                    purchase_uom = product.uom_id
+                if not uom:
+                    uom = product.uom_id
 
-                # Optional UoM override.
-                uom_id = line.get('uom_id')
-
-                if uom_id:
-                    try:
-                        uom_id = int(uom_id)
-                    except (ValueError, TypeError):
-                        return self._error('Invalid uom_id')
-
-                    uom = request.env['uom.uom'].browse(
-                        uom_id
-                    ).exists()
-
-                    if not uom:
-                        return self._error(
-                            'UoM not found: %s' % uom_id,
-                            404
-                        )
-
-                    if uom.category_id != purchase_uom.category_id:
-                        return self._error(
-                            'UoM category does not match product'
-                        )
-
-                    purchase_uom = uom
+                if uom.category_id != product.uom_po_id.category_id:
+                    return self._error(
+                        f"UoM pada line ke-{index} tidak sesuai "
+                        "dengan kategori satuan produk"
+                    )
 
                 line_values = {
-                    'product_id': product.id,
-                    'name': line.get(
-                        'description',
-                        product.display_name
-                    ),
-                    'product_qty': quantity,
-                    'product_uom': purchase_uom.id,
-                    'price_unit': price_unit,
+                    "product_id": product.id,
+                    "name": item.get("description") or product.display_name,
+                    "product_qty": quantity,
+                    "product_uom": uom.id,
+                    "price_unit": price_unit,
                 }
 
-                # Optional expected delivery per line.
-                expected_date = line.get('date_planned')
+                if item.get("date_planned"):
+                    line_values["date_planned"] = item["date_planned"]
 
-                if expected_date:
-                    line_values['date_planned'] = expected_date
+                order_lines.append((0, 0, line_values))
 
-                line_commands.append(
-                    (0, 0, line_values)
-                )
+            currency_id = payload.get("currency_id") or company.currency_id.id
 
-            # --------------------------------------------------
-            # 3. Validate currency
-            # --------------------------------------------------
+            currency = request.env["res.currency"].sudo().search([
+                ("id", "=", int(currency_id)),
+                ("active", "=", True),
+            ], limit=1)
 
-            currency_id = payload.get('currency_id')
-
-            if currency_id:
-                try:
-                    currency_id = int(currency_id)
-                except (ValueError, TypeError):
-                    return self._error('Invalid currency_id')
-
-                currency = request.env['res.currency'].search([
-                    ('id', '=', currency_id),
-                    ('active', '=', True),
-                ], limit=1)
-
-                if not currency:
-                    return self._error(
-                        'Currency not found or inactive',
-                        404
-                    )
-            else:
-                currency = company.currency_id
-
-            # --------------------------------------------------
-            # 4. Create Purchase Order
-            # --------------------------------------------------
+            if not currency:
+                return self._error("Currency tidak ditemukan", 404)
 
             purchase_values = {
-                'partner_id': vendor.id,
-                'company_id': company.id,
-                'currency_id': currency.id,
-                'order_line': line_commands,
+                "partner_id": vendor.id,
+                "company_id": company.id,
+                "currency_id": currency.id,
+                "order_line": order_lines,
             }
 
-            if payload.get('date_order'):
-                purchase_values['date_order'] = (
-                    payload['date_order']
-                )
+            if payload.get("date_order"):
+                purchase_values["date_order"] = payload["date_order"]
 
-            if payload.get('notes'):
-                purchase_values['notes'] = payload['notes']
+            if payload.get("notes"):
+                purchase_values["notes"] = payload["notes"]
 
-            purchase = Purchase.create(purchase_values)
+            purchase = request.env["purchase.order"].sudo().create(
+                purchase_values
+            )
 
             return self._response({
                 "success": True,
-                "message": "Request for Quotation created",
+                "message": "Request for Quotation berhasil dibuat",
                 "data": self._get_purchase_data(purchase),
             }, 201)
 
         except Exception as e:
-            import logging
-            logging.getLogger(__name__).exception(
-                "Failed to create purchase"
-            )
+            _logger.exception("Error creating purchase order")
             return self._error(str(e), 500)
 
-    # ==========================================================
-    # GET PURCHASE LIST
-    # ==========================================================
+    # ---------------------------------------------------------
+    # LIST PURCHASE
+    # GET /api/hermes/purchases
+    # ---------------------------------------------------------
 
     @http.route(
-        '/api/hermes/purchases',
-        type='http',
-        auth='bearer',
-        methods=['GET'],
-        csrf=False
+        "/api/hermes/purchases",
+        type="http",
+        auth="none",
+        methods=["GET"],
+        csrf=False,
     )
-    def get_purchases(self, **kwargs):
+    def list_purchases(self, **kwargs):
+
         try:
-            Purchase = request.env['purchase.order']
+            Purchase = request.env["purchase.order"].sudo()
+            company = self._get_company()
 
             domain = [
-                ('company_id', '=', request.env.company.id)
+                ("company_id", "=", company.id),
             ]
 
-            # Filter by state.
-            state = request.params.get('state')
+            state = request.params.get("state")
+            vendor_id = request.params.get("vendor_id")
+            search = request.params.get("search")
+            date_from = request.params.get("date_from")
+            date_to = request.params.get("date_to")
 
             allowed_states = [
-                'draft',
-                'sent',
-                'to approve',
-                'purchase',
-                'done',
-                'cancel',
+                "draft",
+                "sent",
+                "to approve",
+                "purchase",
+                "done",
+                "cancel",
             ]
 
             if state:
                 if state not in allowed_states:
-                    return self._error(
-                        'Invalid purchase state',
-                        400
-                    )
+                    return self._error("State purchase tidak valid")
 
-                domain.append(('state', '=', state))
-
-            # Filter by vendor.
-            vendor_id = request.params.get('vendor_id')
+                domain.append(("state", "=", state))
 
             if vendor_id:
-                try:
-                    vendor_id = int(vendor_id)
-                except (ValueError, TypeError):
-                    return self._error('Invalid vendor_id')
-
-                domain.append(
-                    ('partner_id', '=', vendor_id)
-                )
-
-            # Search by PO name or vendor name.
-            search = request.params.get('search')
+                domain.append(("partner_id", "=", int(vendor_id)))
 
             if search:
                 domain += [
-                    '|',
-                    ('name', 'ilike', search),
-                    ('partner_id.name', 'ilike', search),
+                    "|",
+                    ("name", "ilike", search),
+                    ("partner_id.name", "ilike", search),
                 ]
 
-            # Date filters.
-            date_from = request.params.get('date_from')
-            date_to = request.params.get('date_to')
-
             if date_from:
-                domain.append(
-                    ('date_order', '>=', date_from)
-                )
+                domain.append(("date_order", ">=", date_from))
 
             if date_to:
-                domain.append(
-                    ('date_order', '<=', date_to + ' 23:59:59')
-                )
+                domain.append(("date_order", "<=", date_to + " 23:59:59"))
 
-            limit = min(
-                max(int(request.params.get('limit', 50)), 1),
-                100
-            )
-
-            offset = max(
-                int(request.params.get('offset', 0)),
-                0
-            )
+            limit = min(int(request.params.get("limit", 20)), 100)
+            offset = max(int(request.params.get("offset", 0)), 0)
 
             total = Purchase.search_count(domain)
 
             purchases = Purchase.search(
                 domain,
+                order="create_date desc, id desc",
                 limit=limit,
                 offset=offset,
-                order='create_date desc, id desc'
             )
 
             return self._response({
@@ -441,35 +365,32 @@ class hermesPurchaseController(http.Controller):
                 ],
             })
 
-        except ValueError as e:
-            return self._error(str(e), 400)
-
         except Exception as e:
+            _logger.exception("Error listing purchases")
             return self._error(str(e), 500)
 
-    # ==========================================================
-    # GET PURCHASE DETAIL
-    # ==========================================================
+    # ---------------------------------------------------------
+    # PURCHASE DETAIL
+    # GET /api/hermes/purchases/<id>
+    # ---------------------------------------------------------
 
     @http.route(
-        '/api/hermes/purchases/<int:purchase_id>',
-        type='http',
-        auth='bearer',
-        methods=['GET'],
-        csrf=False
+        "/api/hermes/purchases/<int:purchase_id>",
+        type="http",
+        auth="none",
+        methods=["GET"],
+        csrf=False,
     )
     def get_purchase(self, purchase_id, **kwargs):
+
         try:
-            purchase = request.env['purchase.order'].search([
-                ('id', '=', purchase_id),
-                ('company_id', '=', request.env.company.id),
+            purchase = request.env["purchase.order"].sudo().search([
+                ("id", "=", purchase_id),
+                ("company_id", "=", self._get_company().id),
             ], limit=1)
 
             if not purchase:
-                return self._error(
-                    'Purchase order not found',
-                    404
-                )
+                return self._error("Purchase order tidak ditemukan", 404)
 
             return self._response({
                 "success": True,
@@ -477,4 +398,5 @@ class hermesPurchaseController(http.Controller):
             })
 
         except Exception as e:
+            _logger.exception("Error getting purchase detail")
             return self._error(str(e), 500)

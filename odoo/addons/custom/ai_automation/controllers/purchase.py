@@ -242,7 +242,14 @@ class HermesPurchaseController(http.Controller):
                         f"Line ke-{index}: UoM produk tidak ditemukan"
                     )
 
-                if uom.category_id != default_uom.category_id:
+                if hasattr(uom, "_has_common_reference"):
+                    compatible = uom._has_common_reference(default_uom)
+                elif "category_id" in uom._fields and "category_id" in default_uom._fields:
+                    compatible = uom.category_id == default_uom.category_id
+                else:
+                    compatible = uom == default_uom
+
+                if not compatible:
                     return self._error(
                         f"UoM pada line ke-{index} tidak sesuai "
                         "dengan kategori satuan produk"

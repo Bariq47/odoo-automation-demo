@@ -11,4 +11,11 @@ for vendor in vendors:
         vendor.supplier_rank
     )
 
-    
+     curl -X POST "${ODOO_URL}/api/hermes/purchases"   -H "Authorization: Bearer ${ODOO_API_KEY}"   -H "Content-Type: application/json"   -d '{
+    "partner_id": 13,
+    "notes": "Purchase pertama melalui Hermes API",
+    "lines": [
+      {"product_id": 3, "quantity": 10, "price_unit": 2000000},
+      {"product_id": 2, "quantity": 5, "price_unit": 5000000}
+    ]
+  }'

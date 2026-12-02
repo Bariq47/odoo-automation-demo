@@ -268,16 +268,26 @@ class HermesPurchaseController(http.Controller):
 
                 order_lines.append((0, 0, line_values))
 
-            currency_id = payload.get("currency_id") or company.currency_id.id
-            try:
-                currency_id = int(currency_id)
-            except (TypeError, ValueError):
-                return self._error("currency_id harus berupa integer")
+            currency_id = payload.get("currency_id")
+            if currency_id:
+                try:
+                    currency_id = int(currency_id)
+                except (TypeError, ValueError):
+                    return self._error("currency_id harus berupa integer")
 
-            Currency = request.env["res.currency"].sudo().with_context(active_test=False)
-            currency = Currency.browse(currency_id).exists()
-            if not currency:
-                return self._error("Currency tidak ditemukan", 404)
+                currency = (
+                    request.env["res.currency"]
+                    .sudo()
+                    .with_context(active_test=False)
+                    .browse(currency_id)
+                    .exists()
+                )
+                if not currency:
+                    return self._error("Currency tidak ditemukan", 404)
+            else:
+                currency = company.currency_id
+                if not currency:
+                    return self._error("Currency company tidak ditemukan", 404)
 
             purchase_values = {
                 "partner_id": vendor.id,

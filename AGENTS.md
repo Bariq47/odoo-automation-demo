@@ -9,7 +9,7 @@
 ## Run and verify
 - `docker compose up -d`; Odoo UI/API at `http://localhost:8069`. No dev autoreload: `docker compose restart odoo` after Python edits.
 - Smoke script: `test_hermes_api.sh` (gitignored, local). Set `ODOO_URL` and `ODOO_API_KEY` (Odoo user API key, not in `.env`); run `bash test_hermes_api.sh` or copy individual curl commands. Watch logs: `docker logs -f --since 10m odoo`.
-- DB password is inconsistent/duplicated across `docker-compose.yml` (`POSTGRES_PASSWORD`), `odoo/config/odoo.conf` (`db_password`), and `.env`; change all together. `.env` is gitignored but currently tracked (`git ls-files -- .env`) - avoid committing secret changes.
+- DB password is inconsistent/duplicated across `docker-compose.yml` (`POSTGRES_PASSWORD`), `odoo/config/odoo.conf` (`db_password`), and `.env`; change all together. `.env` is tracked by git despite being gitignored - avoid committing secret changes.
 
 ## API conventions
 - All routes are HTTP+JSON under `/api/hermes/*`, `csrf=False`. Most use `auth='bearer'` (Odoo user API key, `Authorization: Bearer ...`); `GET /api/hermes/health` is `auth='public'`; `purchase.py` routes currently use `auth='none'` and `sudo()` - do not assume bearer on purchase endpoints without checking controller.
@@ -17,6 +17,7 @@
 - JSON bodies: `stock_operations.py` uses `request.httprequest.get_json(silent=True)` (invalid/non-object -> `{}`); `purchase.py` uses `request.get_json_data() or {}`. Query params use `request.params` or `request.httprequest.args` depending on module.
 - Company scoping is common (`request.env.company` / explicit `company_id` domain), especially in stock/purchase operations; test data must belong to the active company. Stock operation lookups by ID also filter company - other companies' IDs return 404.
 - Validation differs by module: `stock_operations.py` has `_to_int` (positive int), `_to_quantity` (finite > 0), pagination clamp 1-100; `inventory.py` clamps limit 1-200 but parses ints directly; `purchase.py` has its own checks and Indonesian error strings.
+- Purchase currency: default is `company.currency_id`; payload `currency_id` overrides it. Resolve currencies with `active_test=False` (company currencies can be inactive). If server returns "Currency tidak ditemukan" on default payload, ensure latest `purchase.py` is deployed and Odoo restarted.
 
 ## Endpoint gotchas
 - Stock create flows (`_create_picking`) require company/warehouse picking type, location usage checks, storable products; confirm after create; only `outgoing`/`internal` call `action_assign()`.
@@ -24,4 +25,4 @@
 - `POST /api/hermes/stock-scraps` needs `scrap_location_id` with `usage='inventory'`, checks `available_quantity`, then `action_validate()`.
 - `GET /api/hermes/stock-adjustments` returns 501 if `stock.move.is_inventory` is absent.
 - Do not add `name` to `move_ids` values on Odoo 19; prior use caused generic 500s.
-- `odoo_hermes_current_context.md` is an untracked stale debugging log; trust controller code and live Odoo logs.
+- `odoo_hermes_current_context.md` contains debugging logs - trust controller code and live Odoo logs.

@@ -12,7 +12,7 @@
 - DB password is inconsistent/duplicated across `docker-compose.yml` (`POSTGRES_PASSWORD`), `odoo/config/odoo.conf` (`db_password`), and `.env`; change all together. `.env` is tracked by git despite being gitignored - avoid committing secret changes.
 
 ## API conventions
-- All routes are HTTP+JSON under `/api/hermes/*`, `csrf=False`. Most use `auth='bearer'` (Odoo user API key, `Authorization: Bearer ...`); `GET /api/hermes/health` is `auth='public'`; `purchase.py` routes currently use `auth='none'` and `sudo()` - do not assume bearer on purchase endpoints without checking controller.
+- All routes are HTTP+JSON under `/api/hermes/*`, `csrf=False`, `auth='bearer'` (Odoo user API key, `Authorization: Bearer ...`); `GET /api/hermes/health` is the only `auth='public'` route. Keep `purchase.py` on bearer too - switching it to `auth='none'` empties `request.env.company` (breaks company scoping and `company.currency_id`).
 - Response styles differ: `stock_operations.py`/`purchase.py` use `_response()`/`_error()` and include `success`; `api.py`/`inventory.py` return `request.make_json_response(...)` directly. Preserve the local module's pattern.
 - JSON bodies: `stock_operations.py` uses `request.httprequest.get_json(silent=True)` (invalid/non-object -> `{}`); `purchase.py` uses `request.get_json_data() or {}`. Query params use `request.params` or `request.httprequest.args` depending on module.
 - Company scoping is common (`request.env.company` / explicit `company_id` domain), especially in stock/purchase operations; test data must belong to the active company. Stock operation lookups by ID also filter company - other companies' IDs return 404.

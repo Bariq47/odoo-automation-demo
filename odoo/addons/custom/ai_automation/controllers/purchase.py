@@ -123,7 +123,7 @@ class HermesPurchaseController(http.Controller):
     @http.route(
         "/api/hermes/purchases",
         type="http",
-        auth="none",
+        auth="bearer",
         methods=["POST"],
         csrf=False,
     )
@@ -324,7 +324,7 @@ class HermesPurchaseController(http.Controller):
     @http.route(
         "/api/hermes/purchases",
         type="http",
-        auth="none",
+        auth="bearer",
         methods=["GET"],
         csrf=False,
     )
@@ -410,7 +410,7 @@ class HermesPurchaseController(http.Controller):
     @http.route(
         "/api/hermes/purchases/<int:purchase_id>",
         type="http",
-        auth="none",
+        auth="bearer",
         methods=["GET"],
         csrf=False,
     )

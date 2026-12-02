@@ -1,17 +1,22 @@
-# check partner id
-vendors = env['res.partner'].search([
-    ('supplier_rank', '>', 0),
-    ('active', '=', True)
-])
+#!/usr/bin/env bash
+# ============================================================
+# Purchase API test (Odoo 19) - /api/hermes/purchases
+# ============================================================
+# Set dulu:
+#   export ODOO_URL="http://localhost:8069"
+#   export ODOO_API_KEY="<api-key-user-odoo>"
+#
+# Cek vendor (opsional, jalankan di odoo shell):
+#   docker exec -it odoo odoo shell -d <db_name>
+#   vendors = env['res.partner'].search([('supplier_rank','>',0),('active','=',True)])
+#   for v in vendors: print(v.id, v.name, v.supplier_rank)
+# ============================================================
 
-for vendor in vendors:
-    print(
-        vendor.id,
-        vendor.name,
-        vendor.supplier_rank
-    )
-
-     curl -X POST "${ODOO_URL}/api/hermes/purchases"   -H "Authorization: Bearer ${ODOO_API_KEY}"   -H "Content-Type: application/json"   -d '{
+# 1. Create Purchase / RFQ (201) -> catat "data.id" dari respons
+curl -i -X POST "${ODOO_URL}/api/hermes/purchases" \
+  -H "Authorization: Bearer ${ODOO_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
     "partner_id": 13,
     "notes": "Purchase pertama melalui Hermes API",
     "lines": [
@@ -19,3 +24,17 @@ for vendor in vendors:
       {"product_id": 2, "quantity": 5, "price_unit": 5000000}
     ]
   }'
+
+# 2. List Purchases (200)
+curl -i -X GET "${ODOO_URL}/api/hermes/purchases" \
+  -H "Authorization: Bearer ${ODOO_API_KEY}"
+
+# 3. List Purchases + Filter (200)
+# Jangan pakai search=PO: nomor RFQ Odoo berbentuk P00001 (tanpa huruf O).
+curl -i -X GET "${ODOO_URL}/api/hermes/purchases?state=draft&vendor_id=13&limit=10&offset=0" \
+  -H "Authorization: Bearer ${ODOO_API_KEY}"
+
+# 4. Detail Purchase (200)
+# Ganti angka 5 dengan "data.id" aktual hasil Create Purchase.
+curl -i -X GET "${ODOO_URL}/api/hermes/purchases/5" \
+  -H "Authorization: Bearer ${ODOO_API_KEY}"

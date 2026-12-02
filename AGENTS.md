@@ -1,31 +1,29 @@
 # Repository Notes
 
 ## Layout and wiring
-- Repo root is `odoo-automation-demo/`; the only app code is the Odoo 19 addon `odoo/addons/custom/ai_automation`.
-- The addon is controllers-only: `api.py`, `inventory.py`, `stock_operations.py`. `models/` is empty and `__manifest__.py` has `data: []`.
-- Register any new controller module in `odoo/addons/custom/ai_automation/controllers/__init__.py`, otherwise its routes never load.
-- `docker-compose.yml` mounts `./odoo/config` to `/etc/odoo` and `./odoo/addons/custom` to `/mnt/extra-addons`; `odoo.conf` sets `addons_path` to include `/mnt/extra-addons`.
+- Repo root holds only infra/docs plus the Odoo 19 addon `odoo/addons/custom/ai_automation`; no README, root test/lint/typecheck config, or CI.
+- Addon is controllers-only (`controllers/{api,inventory,stock_operations,purchase}.py`); `models/` is empty and manifest `data: []`.
+- Register new controller modules in `controllers/__init__.py` or routes never load. Manifest/model/schema changes need addon upgrade (`-u ai_automation` or Apps UI), not just restart.
+- `docker-compose.yml` mounts `./odoo/config:/etc/odoo` and `./odoo/addons/custom:/mnt/extra-addons`; `odoo.conf` adds `/mnt/extra-addons` to `addons_path`.
 
 ## Run and verify
-- Start the stack with `docker compose up -d`; UI/API is on `http://localhost:8069`. Odoo runs `odoo -c /etc/odoo/odoo.conf` with no dev autoreload, so restart with `docker compose restart odoo` after Python edits.
-- Manifest/model/schema changes need an addon upgrade (`-u ai_automation` in the container or Apps UI), not just a restart.
-- There is no test, lint, formatter, or typecheck config in this repo. Verify with `curl` against `/api/hermes/*` plus `docker compose logs --tail=200 odoo`.
-- Credentials are duplicated and currently disagree across `.env`, `docker-compose.yml`, and `odoo/config/odoo.conf`. Change all three together; `.env` is gitignored, so never commit it.
+- `docker compose up -d`; Odoo UI/API at `http://localhost:8069`. No dev autoreload: `docker compose restart odoo` after Python edits.
+- Smoke script: `test_hermes_api.sh` (gitignored, local). Set `ODOO_URL` and `ODOO_API_KEY` (Odoo user API key, not in `.env`); run `bash test_hermes_api.sh` or copy individual curl commands. Watch logs: `docker logs -f --since 10m odoo`.
+- DB password is inconsistent/duplicated across `docker-compose.yml` (`POSTGRES_PASSWORD`), `odoo/config/odoo.conf` (`db_password`), and `.env`; change all together. `.env` is tracked by git despite being gitignored - avoid committing secret changes.
 
 ## API conventions
-- All `/api/hermes/*` routes except `GET /api/hermes/health` use Odoo `auth='bearer'` and `csrf=False`. There is no custom token code in the addon: send an Odoo user API key as `Authorization: Bearer <key>`.
-- Responses are JSON via `request.make_json_response`. `stock_operations.py` uses `_error(message, status)` / `_response(data, status)` helpers.
-- Records are scoped to `request.env.company`; test data must belong to that company.
-- JSON bodies are read with `request.httprequest.get_json(silent=True)`; invalid/non-object bodies become `{}`. `_to_int` requires a positive integer; `_to_quantity` requires a finite number > 0.
-- Pagination differs by file: `stock_operations.py` clamps `limit` to 1–100, `inventory.py` to 1–200.
-- Receipt, delivery, and internal-transfer creation all funnel through `_create_picking()`: it selects a company/warehouse-specific `stock.picking.type` by code, validates location usage (`supplier`/`internal`/`customer`), rejects non-storable products, then creates and confirms the picking. Only `outgoing` and `internal` call `action_assign()`.
+- All routes are HTTP+JSON under `/api/hermes/*`, `csrf=False`, `auth='bearer'` (Odoo user API key, `Authorization: Bearer ...`); `GET /api/hermes/health` is the only `auth='public'` route. Keep `purchase.py` on bearer too - switching it to `auth='none'` empties `request.env.company` (breaks company scoping and `company.currency_id`).
+- Response styles differ: `stock_operations.py`/`purchase.py` use `_response()`/`_error()` and include `success`; `api.py`/`inventory.py` return `request.make_json_response(...)` directly. Preserve the local module's pattern.
+- JSON bodies: `stock_operations.py` uses `request.httprequest.get_json(silent=True)` (invalid/non-object -> `{}`); `purchase.py` uses `request.get_json_data() or {}`. Query params use `request.params` or `request.httprequest.args` depending on module.
+- Company scoping is common (`request.env.company` / explicit `company_id` domain), especially in stock/purchase operations; test data must belong to the active company. Stock operation lookups by ID also filter company - other companies' IDs return 404.
+- Validation differs by module: `stock_operations.py` has `_to_int` (positive int), `_to_quantity` (finite > 0), pagination clamp 1-100; `inventory.py` clamps limit 1-200 but parses ints directly; `purchase.py` has its own checks and Indonesian error strings.
+- Purchase currency: default is `company.currency_id`; payload `currency_id` overrides it. Resolve currencies with `active_test=False` (company currencies can be inactive). If server returns "Currency tidak ditemukan" on default payload, ensure latest `purchase.py` is deployed and Odoo restarted.
 
 ## Endpoint gotchas
-- `POST /api/hermes/stock-pickings/<id>/validate` expects `moves: [{move_id, quantity, lot_id?|lot_name?}]`. `move_id` is a `stock.move` ID from the picking response, not the picking ID. Use either `lot_id` or `lot_name`, never both; serial-tracked products require quantity 1. It can return HTTP 409 with `validation_action` when Odoo needs a wizard.
-- `POST /api/hermes/stock-scraps` requires `scrap_location_id` whose location `usage` is `inventory` (e.g. `WH/Scrap`), checks `available_quantity`, then calls `scrap.action_validate()`.
-- `GET /api/hermes/stock-adjustments` reads `stock.move` with `is_inventory=True`; it returns 501 if that field is absent in the running Odoo version.
-- Assign/validate/cancel look up pickings by ID **and** current company; an ID from another company returns 404.
-- On Odoo 19, `stock.move` has no `name` field; use `description_picking` or omit it when building `move_ids` commands. Passing `name` raises `ValueError` and previously surfaced as a generic 500.
-
-## Source reliability
-- `odoo_hermes_current_context.md` is an untracked hand-written debugging log. Its status tables (e.g. "create → 500") can be stale; trust current controller code and live Odoo logs over it.
+- Stock create flows (`_create_picking`) require company/warehouse picking type, location usage checks, storable products; confirm after create; only `outgoing`/`internal` call `action_assign()`.
+- `POST /api/hermes/stock-pickings/<id>/validate` expects `moves: [{move_id, quantity, lot_id?|lot_name?}]`; `move_id` is a `stock.move` ID from picking response. Never pass both lot fields; serial products need quantity 1. Wizard responses return HTTP 409 with `validation_action`.
+- `POST /api/hermes/stock-scraps` needs `scrap_location_id` with `usage='inventory'`, checks `available_quantity`, then `action_validate()`.
+- `GET /api/hermes/stock-adjustments` returns 501 if `stock.move.is_inventory` is absent.
+- Do not add `name` to `move_ids` values on Odoo 19; prior use caused generic 500s.
+- Odoo 19 field renames vs older versions: `purchase.order.note` (not `notes`); `purchase.order.line.product_uom_id` (not `product_uom`); `purchase.order.line.tax_ids` (not `taxes_id`). `purchase.py` still accepts payload key `notes` but maps it to `note`. Guard optional fields like `receipt_status` with `'<field>' in purchase._fields`.
+- `odoo_hermes_current_context.md` contains debugging logs - trust controller code and live Odoo logs.

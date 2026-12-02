@@ -25,5 +25,5 @@
 - `POST /api/hermes/stock-scraps` needs `scrap_location_id` with `usage='inventory'`, checks `available_quantity`, then `action_validate()`.
 - `GET /api/hermes/stock-adjustments` returns 501 if `stock.move.is_inventory` is absent.
 - Do not add `name` to `move_ids` values on Odoo 19; prior use caused generic 500s.
-- Odoo 19 `purchase.order` has no `notes` field - it is `note` (Html). `purchase.py` accepts payload key `notes` but maps it to model field `note`; guard optional fields like `receipt_status` with `'<field>' in purchase._fields`.
+- Odoo 19 field renames vs older versions: `purchase.order.note` (not `notes`); `purchase.order.line.product_uom_id` (not `product_uom`); `purchase.order.line.tax_ids` (not `taxes_id`). `purchase.py` still accepts payload key `notes` but maps it to `note`. Guard optional fields like `receipt_status` with `'<field>' in purchase._fields`.
 - `odoo_hermes_current_context.md` contains debugging logs - trust controller code and live Odoo logs.

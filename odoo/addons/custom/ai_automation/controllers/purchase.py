@@ -87,7 +87,7 @@ class HermesPurchaseController(http.Controller):
                     "quantity": line.product_qty,
                     "received_quantity": line.qty_received,
                     "invoiced_quantity": line.qty_invoiced,
-                    "uom": line.product_uom.name,
+                    "uom": line.product_uom_id.name,
                     "price_unit": line.price_unit,
                     "subtotal": line.price_subtotal,
                     "total": line.price_total,
@@ -97,7 +97,7 @@ class HermesPurchaseController(http.Controller):
                             "id": tax.id,
                             "name": tax.name,
                         }
-                        for tax in line.taxes_id
+                        for tax in line.tax_ids
                     ],
 
                     "date_planned": (
@@ -259,7 +259,7 @@ class HermesPurchaseController(http.Controller):
                     "product_id": product.id,
                     "name": item.get("description") or product.display_name,
                     "product_qty": quantity,
-                    "product_uom": uom.id,
+                    "product_uom_id": uom.id,
                     "price_unit": price_unit,
                 }
 

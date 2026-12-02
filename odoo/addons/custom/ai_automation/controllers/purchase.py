@@ -57,7 +57,7 @@ class HermesPurchaseController(http.Controller):
             "amount_tax": purchase.amount_tax,
             "amount_total": purchase.amount_total,
 
-            "notes": purchase.notes or False,
+            "notes": purchase.note or False,
 
             "receipt_status": (
                 purchase.receipt_status
@@ -300,7 +300,7 @@ class HermesPurchaseController(http.Controller):
                 purchase_values["date_order"] = payload["date_order"]
 
             if payload.get("notes"):
-                purchase_values["notes"] = payload["notes"]
+                purchase_values["note"] = payload["notes"]
 
             purchase = request.env["purchase.order"].sudo().create(
                 purchase_values
